@@ -371,6 +371,10 @@ class SimpleConfig(Logger):
                     f"config key {self.__class__.NETWORK_SERVERFINGERPRINT.key()!r} requires "
                     f"{self.__class__.NETWORK_SERVER.key()!r} to also be set")
             self.make_key_not_modifiable(self.__class__.NETWORK_SERVER)
+        if self.EXPERIMENTAL_LN_FORWARD_TRAMPOLINE_PAYMENTS and not self.EXPERIMENTAL_LN_FORWARD_PAYMENTS:
+            raise Exception(
+                f"config key {self.__class__.EXPERIMENTAL_LN_FORWARD_TRAMPOLINE_PAYMENTS.key()!r} requires "
+                f"{self.__class__.EXPERIMENTAL_LN_FORWARD_PAYMENTS.key()!r} to also be set")
 
     def requires_upgrade(self):
         return self.get_config_version() < FINAL_CONFIG_VERSION
@@ -959,9 +963,11 @@ Warning: setting this to too low will result in lots of payment failures."""),
     # nostr
     NOSTR_RELAYS = ConfigVar(
         'nostr_relays',
-        default='wss://relay.getalby.com/v1,wss://nos.lol,wss://relay.damus.io,wss://brb.io,'
-                'wss://relay.primal.net,wss://ftp.halifax.rwth-aachen.de/nostr,'
-                'wss://eu.purplerelay.com,wss://nostr.einundzwanzig.space,wss://nostr.mom',
+        default='wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net,wss://relay.ditto.pub,'
+                'wss://relay.snort.social,wss://nostr.mom,wss://relay.mostro.network,wss://relay.angor.io,'
+                'wss://nostr.oxtr.dev,wss://purplerelay.com,'
+                'ws://ditto3gnoedy3ld6vh2l6hynla2meuszaggtblxtyhcycgb7a6o3xcad.onion,'
+                'ws://gnostr2jnapk72mnagq3cuykfon73temzp77hcbncn4silgt77boruid.onion',
         type_=str,
         short_desc=lambda: _("Nostr relays"),
         long_desc=lambda: ' '.join([
@@ -987,9 +993,6 @@ Warning: setting this to too low will result in lots of payment failures."""),
         short_desc=lambda: _("Amount that must be kept on-chain in order to sweep anchor output channels"),
         long_desc=lambda: _("Do not set this below dust limit"),
     )
-
-    # connect to remote WT
-    WATCHTOWER_CLIENT_URL = ConfigVar('watchtower_url', default=None, type_=str)
 
     PLUGIN_TRUSTEDCOIN_NUM_PREPAY = ConfigVar('trustedcoin_prepay', default=20, type_=int)
 

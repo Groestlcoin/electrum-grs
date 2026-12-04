@@ -43,7 +43,6 @@ source.exclude_dirs =
     electrum_grs/plugins/swapserver,
     electrum_grs/plugins/timelock_recovery,
     electrum_grs/plugins/trezor,
-    electrum_grs/plugins/watchtower,
     packages/qdarkstyle,
     packages/qtpy,
     packages/bin,

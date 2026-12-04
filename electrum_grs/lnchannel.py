@@ -1480,11 +1480,13 @@ class Channel(AbstractChannel):
             # new_ctn is now our oldest unrevoked ctn
             self.config[LOCAL].current_per_commitment_point = cur_point
             self.config[LOCAL].next_per_commitment_point = next_point
-        return RevokeAndAck(last_secret, next_point)
+        return RevokeAndAck(last_secret, next_point)  # only used in unittests
 
     def receive_revocation(self, revocation: RevokeAndAck):
         self.logger.info("receive_revocation")
         assert not self.is_closed(), self.get_state()
+        assert self.hm.is_revack_pending(REMOTE)
+        assert self.revocation_store.last_ctn() == self.get_oldest_unrevoked_ctn(REMOTE) - 1
         new_ctn = self.get_latest_ctn(REMOTE)
         cur_point = self.config[REMOTE].current_per_commitment_point
         derived_point = ecc.ECPrivkey(revocation.per_commitment_secret).get_public_key_bytes(compressed=True)
@@ -1752,21 +1754,16 @@ class Channel(AbstractChannel):
                 secret = None
                 point = conf.current_per_commitment_point
             else:
-                secret = self.revocation_store.retrieve_secret(RevocationStore.START_INDEX - ctn)
+                secret = self.revocation_store.get_secret(ctn)
                 point = secret_to_pubkey(int.from_bytes(secret, 'big'))
         else:
             secret = self.keys.per_commitment_secret(ctn)
             point = secret_to_pubkey(int.from_bytes(secret, 'big'))
         return secret, point
 
-    def get_secret_and_commitment(self, subject: HTLCOwner, *, ctn: int) -> Tuple[Optional[bytes], PartialTransaction]:
-        secret, point = self.get_secret_and_point(subject, ctn)
-        ctx = self.make_commitment(subject, point, ctn)
-        return secret, ctx
-
     def get_commitment(self, subject: HTLCOwner, *, ctn: int) -> PartialTransaction:
-        secret, ctx = self.get_secret_and_commitment(subject, ctn=ctn)
-        return ctx
+        _secret, point = self.get_secret_and_point(subject, ctn)
+        return self.make_commitment(subject, point, ctn)
 
     def get_next_commitment(self, subject: HTLCOwner) -> PartialTransaction:
         ctn = self.get_next_ctn(subject)
@@ -1779,27 +1776,6 @@ class Channel(AbstractChannel):
     def get_oldest_unrevoked_commitment(self, subject: HTLCOwner) -> PartialTransaction:
         ctn = self.get_oldest_unrevoked_ctn(subject)
         return self.get_commitment(subject, ctn=ctn)
-
-    def create_sweeptxs_for_watchtower(self, ctn: int) -> List[Transaction]:
-        from .lnsweep import sweep_their_ctx_watchtower
-        from .fee_policy import FeePolicy
-        from .transaction import PartialTxOutput, PartialTransaction
-        secret, ctx = self.get_secret_and_commitment(REMOTE, ctn=ctn)
-        txs = []
-        txins = sweep_their_ctx_watchtower(self, ctx, secret)
-        fee_policy = FeePolicy('eta:2')
-        for txin in txins:
-            output_idx = txin.prevout.out_idx
-            value = ctx.outputs()[output_idx].value
-            tx_size_bytes = 121
-            fee = fee_policy.estimate_fee(tx_size_bytes, network=self.lnworker.network, allow_fallback_to_static_rates=True)
-            outvalue = value - fee
-            sweep_outputs = [PartialTxOutput.from_address_and_value(self.get_sweep_address(), outvalue)]
-            sweep_tx = PartialTransaction.from_io([txin], sweep_outputs, version=2)
-            sig = sweep_tx.sign_txin(0, txin.privkey)
-            txin.witness = txin.make_witness(sig)
-            txs.append(sweep_tx)
-        return txs
 
     def get_oldest_unrevoked_ctn(self, subject: HTLCOwner) -> int:
         return self.hm.ctn_oldest_unrevoked(subject)
