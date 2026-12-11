@@ -249,14 +249,14 @@ class AbstractChannel(Logger, ABC):
         if (funding_item := self.get_funding_height()) is None:
             return True
         funding_txid, funding_height, funding_timestamp = funding_item
-        if self.lnworker.wallet.adb.get_transaction(funding_txid) is None:
+        if self.lnworker.wallet.db.get_transaction(funding_txid) is None:
             return True
         # check we have closing tx
         # note: tx might not be directly related to the wallet, e.g. local-fclose
         if (closing_item := self.get_closing_height()) is None:
             return True
         closing_txid, closing_height, closing_timestamp = closing_item
-        if self.lnworker.wallet.adb.get_transaction(closing_txid) is None:
+        if self.lnworker.wallet.db.get_transaction(closing_txid) is None:
             return True
         return False
 
@@ -480,7 +480,7 @@ class AbstractChannel(Logger, ABC):
 
     def get_funding_tx(self) -> Optional[Transaction]:
         funding_txid = self.funding_outpoint.txid
-        return self.lnworker.lnwatcher.adb.get_transaction(funding_txid)
+        return self.lnworker.wallet.db.get_transaction(funding_txid)
 
     @abstractmethod
     def get_sweep_address(self) -> str:
@@ -1633,7 +1633,8 @@ class Channel(AbstractChannel):
         return htlcsum(self.hm.htlcs_by_direction(ctx_owner, direction, ctn).values())
 
     def has_unsettled_htlcs(self) -> bool:
-        return len(self.hm.htlcs(LOCAL)) + len(self.hm.htlcs(REMOTE)) > 0
+        """Whether there is any HTLC, offered by either party, that is not irrevocably removed yet."""
+        return any(self.hm.get_all_not_irrevocably_removed_htlcs(htlc_proposer=proposer) for proposer in (LOCAL, REMOTE))
 
     def available_to_spend(self, subject: HTLCOwner) -> int:
         """The usable balance of 'subject' in msat, after taking reserve and fees (and anchors) into
@@ -1947,6 +1948,8 @@ class Channel(AbstractChannel):
     def make_closing_tx(self, local_script: bytes, remote_script: bytes,
                         fee_sat: int, *, drop_remote = False) -> Tuple[bytes, PartialTransaction]:
         """ cooperative close """
+        assert self.get_state() == ChannelState.SHUTDOWN, f"cannot sign closing tx. {self.get_state()!r}"
+        assert not self.has_unsettled_htlcs(), "cannot sign closing tx while there are unsettled htlcs"
         outputs = make_commitment_outputs(
             fees_per_participant={
                 LOCAL: fee_sat * 1000 if self.constraints.is_initiator else 0,
@@ -2076,7 +2079,7 @@ class Channel(AbstractChannel):
             return False
         assert conf > 0 or self.is_zeroconf()
         # check funding_tx amount and script
-        funding_tx = self.lnworker.lnwatcher.adb.get_transaction(funding_txid)
+        funding_tx = self.lnworker.wallet.db.get_transaction(funding_txid)
         if not funding_tx:
             self.logger.info(f"no funding_tx {funding_txid}")
             return False
