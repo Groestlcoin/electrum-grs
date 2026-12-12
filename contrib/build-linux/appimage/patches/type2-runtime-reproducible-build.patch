@@ -110,7 +110,7 @@ index 07b6533..3041908 100644
 +    autoconf=2.73-r0 \
 +    automake=1.18.1-r1 \
 +    libtool=2.6.0-r1 \
-+    xz=5.8.4-r0 \
++    xz=5.8.5-r0 \
 +    eudev-dev=3.2.14-r6 \
 +    gettext-dev=1.0-r0 \
 +    linux-headers=7.0.0-r1 \
