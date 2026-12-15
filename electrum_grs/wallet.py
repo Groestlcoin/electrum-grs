@@ -452,7 +452,6 @@ class Abstract_Wallet(ABC, Logger, EventListener):
         self._num_parents          = db.get_dict('num_parents')
 
         self._freeze_lock = threading.RLock()  # for mutating/iterating frozen_{addresses,coins}
-        self._reserved_coins = set()  # type: Set[TxOutpoint]  # coins of a tx being signed, not in adb yet
 
         self.load_keystore()
         self.txbatcher = TxBatcher(self)
@@ -1191,7 +1190,6 @@ class Abstract_Wallet(ABC, Logger, EventListener):
     ) -> Sequence[PartialTxInput]:
         with self._freeze_lock:
             frozen_addresses = self._frozen_addresses.copy()
-            reserved_coins = self._reserved_coins.copy()
         if confirmed_only is None:
             confirmed_only = self.config.WALLET_SPEND_CONFIRMED_ONLY
         utxos = self.get_utxos(
@@ -1201,9 +1199,8 @@ class Abstract_Wallet(ABC, Logger, EventListener):
             confirmed_funding_only=confirmed_only,
             nonlocal_only=nonlocal_only,
         )
-        utxos = [utxo for utxo in utxos if not self.is_frozen_coin(utxo) and utxo.prevout not in reserved_coins]
-        # a child would prevent the batch of an anchor or contested inputs from replacing its tx
-        utxos = [utxo for utxo in utxos if utxo.block_height > 0 or not self.txbatcher.is_sweeps_only_tx(utxo.prevout.txid.hex())]
+        held_coins = self.txbatcher.get_held_coins()
+        utxos = [utxo for utxo in utxos if not self.is_frozen_coin(utxo) and utxo.prevout not in held_coins]
         return utxos
 
     def get_prevout_utxo(self, prevout: TxOutpoint) -> Optional[PartialTxInput]:
@@ -2337,14 +2334,6 @@ class Abstract_Wallet(ABC, Logger, EventListener):
                 self.save_db()
             return True
         return False
-
-    def set_reserved_state_of_coins(self, prevouts: Iterable[TxOutpoint], reserved: bool) -> None:
-        """Reserved coins are not spendable. Not persisted."""
-        with self._freeze_lock:
-            if reserved:
-                self._reserved_coins.update(prevouts)
-            else:
-                self._reserved_coins.difference_update(prevouts)
 
     def set_frozen_state_of_coins(
         self,
@@ -3821,19 +3810,16 @@ class Abstract_Wallet(ABC, Logger, EventListener):
         name = sweep_info.name
         # outputs = [] will send coins to a change address
         tx = self.make_unsigned_transaction(
+            coins=[],  # must not hold a coin of ours
             inputs=[txin],
             outputs=[],
             fee_policy=FixedFeePolicy(0),
             spend_ln_reserve=True,  # a sweep
         )
-        try:
-            self.adb.add_transaction(tx)
-        except Exception as e:
-            self.logger.info(f'could not add future tx: {name}. prevout: {prevout} {str(e)}')
-            return
-        self.logger.info(f'added future tx: {name}. prevout: {prevout}')
-        util.trigger_callback('wallet_updated', self)
-        self.adb.set_future_tx(tx.txid(), wanted_height=wanted_height)
+        if self.adb.add_transaction(tx):
+            self.logger.info(f'added future tx: {name}. prevout: {prevout}')
+            util.trigger_callback('wallet_updated', self)
+            self.adb.set_future_tx(tx.txid(), wanted_height=wanted_height)
 
     def export_history_to_file(self, *, fx: Optional['FxThread'], file_path: str, is_csv: bool):
         """Create a file containing the wallet history in either json or csv format, e.g. for bookkeeping."""

@@ -50,7 +50,8 @@ import certifi
 from .util import (ignore_exceptions, log_exceptions, bfh, ESocksProxy,
                    is_integer, is_non_negative_integer, is_hash256_str, is_hex_str,
                    is_int_or_float, is_non_negative_int_or_float, OldTaskGroup,
-                   send_exception_to_crash_reporter, error_text_str_to_safe_str, versiontuple)
+                   send_exception_to_crash_reporter, error_text_str_to_safe_str, versiontuple,
+                   EventListener, event_listener)
 from . import util
 from . import x509
 from . import pem
@@ -600,7 +601,7 @@ def _get_cert_path_for_host(*, config: 'SimpleConfig', host: str) -> str:
     return os.path.join(config.path, 'certs', filename)
 
 
-class Interface(Logger):
+class Interface(Logger, EventListener):
 
     def __init__(self, *, network: 'Network', server: ServerAddr):
         assert isinstance(server, ServerAddr), f"expected ServerAddr, got {type(server)}"
@@ -611,7 +612,7 @@ class Interface(Logger):
         Logger.__init__(self)
         assert network.config.path
         self.cert_path = _get_cert_path_for_host(config=network.config, host=self.host)
-        self.blockchain = None  # type: Optional[Blockchain]
+        self._blockchain = None  # type: Optional[Blockchain]
         self.bc_mgr = network.bc_mgr
         self.requested_chunks = set()  # type: Set[int]
         self.network = network
@@ -647,6 +648,8 @@ class Interface(Logger):
         self.debug = False
 
         self.taskgroup = OldTaskGroup()
+
+        self.register_callbacks()
 
         async def spawn_task():
             task = await self.network.taskgroup.spawn(self.run())
@@ -774,6 +777,7 @@ class Interface(Logger):
                 await self.network.connection_down(self)
                 # if was not 'ready' yet, schedule waiting coroutines:
                 self.ready.cancel()
+                self.unregister_callbacks()
         return wrapper_func
 
     @ignore_exceptions  # do not kill network.taskgroup
@@ -806,12 +810,12 @@ class Interface(Logger):
         assert self.tip_header
         chain = self.bc_mgr.check_header(self.tip_header)
         if not chain:
-            self.blockchain = self.bc_mgr.get_best_chain()
+            self._blockchain = self.bc_mgr.get_best_chain()  # FIXME would be cleaner to leave as None
         else:
-            self.blockchain = chain
-        assert self.blockchain is not None
+            self._blockchain = chain
+        assert self._blockchain is not None
 
-        self.logger.info(f"set blockchain with height {self.blockchain.height()}")
+        self.logger.info(f"set blockchain with height {self._blockchain.height()}")
 
         self.ready.set_result(1)
 
@@ -985,7 +989,7 @@ class Interface(Logger):
             headers = await self.get_block_headers(start_height=index * CHUNK_SIZE, count=CHUNK_SIZE)
         finally:
             self.requested_chunks.discard(index)
-        conn = self.blockchain.connect_chunk(index, data=b"".join(headers))
+        conn = self._blockchain.connect_chunk(index, data=b"".join(headers))
         if not conn:
             raise RequestCorrupted(f"chunk ({index=}, for {height=}) does not connect to blockchain")
         return None
@@ -1028,7 +1032,7 @@ class Interface(Logger):
         num_headers = 0
         for index, task in tasks:
             headers = task.result()
-            conn = self.blockchain.connect_chunk(index, data=b"".join(headers))
+            conn = self._blockchain.connect_chunk(index, data=b"".join(headers))
             if not conn:
                 break
             num_headers += len(headers)
@@ -1209,7 +1213,7 @@ class Interface(Logger):
         try:
             async with self.network.bhi_lock(priority=priority):
                 self._bhi_lock_taken_time = time.monotonic()
-                if self.blockchain.height() >= height and self.blockchain.check_header(header):
+                if self._blockchain.height() >= height and self._blockchain.check_header(header):
                     # another interface amended the blockchain
                     return False
                 await self.sync_until(height)
@@ -1268,7 +1272,7 @@ class Interface(Logger):
 
         chain = self.bc_mgr.check_header(header)
         if chain:
-            self.blockchain = chain
+            self._blockchain = chain
             # note: there is an edge case here that is not handled.
             # we might know the blockhash (enough for check_header) but
             # not have the header itself. e.g. regtest chain with only genesis.
@@ -1284,8 +1288,8 @@ class Interface(Logger):
             assert chain or can_connect
         if can_connect:
             height += 1
-            self.blockchain = can_connect
-            self.blockchain.save_header(header)
+            self._blockchain = can_connect
+            self._blockchain.save_header(header)
             return ChainResolutionMode.CATCHUP, height
 
         good, bad, bad_header = await self._search_headers_binary(height, bad, bad_header, chain)
@@ -1301,7 +1305,7 @@ class Interface(Logger):
         assert bad == bad_header['block_height']
         self._assert_header_does_not_check_against_any_chain(bad_header)
 
-        self.blockchain = chain
+        self._blockchain = chain
         good = height
         while True:
             assert 0 <= good < bad, (good, bad)
@@ -1313,7 +1317,7 @@ class Interface(Logger):
             header = await self.get_block_header(height, mode=ChainResolutionMode.BINARY)
             chain = self.bc_mgr.check_header(header)
             if chain:
-                self.blockchain = chain
+                self._blockchain = chain
                 good = height
             else:
                 bad = height
@@ -1321,7 +1325,7 @@ class Interface(Logger):
             if good + 1 == bad:
                 break
 
-        if not self.blockchain.can_connect(bad_header, check_height=False):
+        if not self._blockchain.can_connect(bad_header, check_height=False):
             raise Exception('unexpected bad header during binary: {}'.format(bad_header))
         self._assert_header_does_not_check_against_any_chain(bad_header)
 
@@ -1340,7 +1344,7 @@ class Interface(Logger):
         # 'good' is the height of a block 'good_header', somewhere in self.blockchain.
         # bad_header connects to good_header; bad_header itself is NOT in self.blockchain.
 
-        bh = self.blockchain.height()
+        bh = self._blockchain.height()
         assert bh >= good, (bh, good)
         if bh == good:
             height = good + 1
@@ -1350,8 +1354,8 @@ class Interface(Logger):
         # this is a new fork we don't yet have
         height = bad + 1
         self.logger.info(f"new fork at bad height {bad}")
-        b = self.blockchain.fork(bad_header)  # type: Blockchain
-        self.blockchain = b
+        b = self._blockchain.fork(bad_header)  # type: Blockchain
+        self._blockchain = b
         assert b.forkpoint == bad
         return ChainResolutionMode.FORK, height
 
@@ -1396,6 +1400,34 @@ class Interface(Logger):
         self._assert_header_does_not_check_against_any_chain(bad_header)
         self.logger.info(f"exiting backward mode at {height}")
         return height, header, bad, bad_header
+
+    def blockchain(self) -> Optional[Blockchain]:
+        return self._blockchain
+
+    @event_listener
+    def on_event_blockchain_updated(self, *args):
+        self._maybe_reassign_chain_based_on_tip()
+
+    def _maybe_reassign_chain_based_on_tip(self):
+        """maintain invariant self._blockchain refers to most-work chain that contains our tip"""
+        assert util.get_running_loop() == util.get_asyncio_loop(), f"this must be run on the asyncio thread!"
+        if self.tip_header is None:
+            return
+        # If bhi_lock is taken, and is taken by *this* interface, we exit,
+        # as it is not safe to modify self._blockchain:
+        if self._bhi_lock_taken_time is not None:
+            return  # We will likely get called again soon.
+        # If iface tip is at a lower-height-than the forkpoint of a reorg, the reorg turned
+        # the chain object of the iface into the losing branch. Look up its chain again.
+        #            - O <- P <- Q         iface.blockchain
+        #          /
+        #   .. <- F <- G <- H <- I <- J    check_header(F)
+        #         ^ iface_tip
+        chain = self.bc_mgr.check_header(self.tip_header)
+        if chain and chain != self._blockchain:
+            self.logger.info(f"updated chain. {chain.forkpoint=}, {chain.height()=}")
+            self._blockchain = chain
+            util.trigger_callback('blockchain_updated')  # can recurse, but typically only once
 
     @classmethod
     def client_name(cls) -> str:
@@ -1603,6 +1635,7 @@ class Interface(Logger):
             raise Exception(f"{repr(tx_height)} is not a block height")
         if not is_non_negative_integer(tx_pos):
             raise Exception(f"{repr(tx_pos)} should be non-negative integer")
+        assert isinstance(merkle, bool), f"{repr(merkle)} should be a bool"
         # do request
         res = await self.session.send_request(
             'blockchain.transaction.id_from_pos',

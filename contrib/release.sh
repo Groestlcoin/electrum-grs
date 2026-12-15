@@ -99,7 +99,7 @@ fi
 set -x
 
 # create tarball
-tarball="Electrum-grs-$VERSION.tar.gz"
+tarball="electrum-grs-$VERSION.tar.gz"
 if test -f "dist/$tarball"; then
     info "file exists: $tarball"
 else
@@ -107,7 +107,7 @@ else
 fi
 
 # create source-only tarball
-srctarball="Electrum-grs-sourceonly-$VERSION.tar.gz"
+srctarball="electrum-grs-sourceonly-$VERSION.tar.gz"
 if test -f "dist/$srctarball"; then
     info "file exists: $srctarball"
 else

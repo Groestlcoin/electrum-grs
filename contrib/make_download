@@ -42,8 +42,8 @@ download_page_str = download_page_str.replace("##VERSION_APK##", version_android
 # note: all dist files need to be listed here that we expect sigs for,
 #       even if they are not linked to from the website
 files = {
-    "tgz": f"Electrum-GRS-{version}.tar.gz",
-    "tgz_srconly": f"Electrum-GRS-sourceonly-{version}.tar.gz",
+    "tgz": f"electrum-GRS-{version}.tar.gz",
+    "tgz_srconly": f"electrum-GRS-sourceonly-{version}.tar.gz",
     "appimage": f"electrum-grs-{version}-x86_64.AppImage",
     "mac": f"electrum-grs-{version_mac}-x86_64.dmg",  # Intel Macs
     "mac_arm64": f"electrum-grs-{version_mac}-arm64.dmg",  # Apple silicon Macs
@@ -84,6 +84,7 @@ for k, filename in files.items():
     link = "https://download.groestlcoin.org/%s/%s"%(version, filename)
     download_page_str = download_page_str.replace("##link_%s##" % k, link)
     download_page_str = download_page_str.replace("##sigs_%s##" % k, link + '.asc')
+    download_page_str = download_page_str.replace("##distname_%s##" % k, filename)
 
 
 # download page has been constructed from template; now insert it into index.html

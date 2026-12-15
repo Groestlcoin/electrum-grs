@@ -1409,7 +1409,12 @@ def make_aiohttp_proxy_connector(proxy: 'ProxySettings', ssl_context: Optional[s
     )
 
 
-def _make_aiohttp_session(proxy: Optional['ProxySettings'], headers=None, timeout=None):
+def _make_aiohttp_session(
+        proxy: Optional['ProxySettings'],
+        headers=None,
+        timeout=None,
+        middlewares: Sequence[aiohttp.ClientMiddlewareType] = (),
+):
     if headers is None:
         headers = {'User-Agent': 'Electrum-GRS'}
     if timeout is None:
@@ -1425,24 +1430,41 @@ def _make_aiohttp_session(proxy: Optional['ProxySettings'], headers=None, timeou
     else:
         connector = aiohttp.TCPConnector(ssl=ssl_context)
 
-    return aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector)
+    return aiohttp.ClientSession(headers=headers, timeout=timeout, connector=connector, middlewares=middlewares)
 
 
 @contextlib.asynccontextmanager
-async def make_aiohttp_session(proxy: Optional['ProxySettings'], headers=None, timeout=None):
+async def make_aiohttp_session(
+        proxy: Optional['ProxySettings'],
+        headers=None,
+        timeout=None,
+        middlewares: Sequence[aiohttp.ClientMiddlewareType] = (),
+):
     """
     Caller should typically handle at least:
     - aiohttp.ClientError
     - asyncio.TimeoutError
     """
     try:
-        async with _make_aiohttp_session(proxy, headers=headers, timeout=timeout) as session:
+        async with _make_aiohttp_session(proxy, headers=headers, timeout=timeout, middlewares=middlewares) as session:
             yield session
     except (ProxyConnectionError, ProxyTimeoutError, ProxyError) as e:
         # We unify all proxy-related exceptions to a single type.
         # Maybe it would be better to unify to ProxyError, but ~all call sites already expect aiohttp.ClientError,
         # and that is a generic http-related error that we usually display the str() of, so let's just reuse that.
         raise aiohttp.ClientError(f"proxy error: {repr(e)}") from e
+
+
+async def read_http_body(resp: aiohttp.ClientResponse, *, max_size: int = 1_000_000) -> bytes:
+    """Reads the response body, raising aiohttp.ClientPayloadError if it exceeds max_size bytes.
+    The limit applies to the decompressed body.
+    """
+    body = bytearray()
+    async for chunk in resp.content.iter_any():
+        body += chunk
+        if len(body) > max_size:
+            raise aiohttp.ClientPayloadError(f"HTTP response body exceeds {max_size} bytes")
+    return bytes(body)
 
 
 class OldTaskGroup(aiorpcx.TaskGroup):

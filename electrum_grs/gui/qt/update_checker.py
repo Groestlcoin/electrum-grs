@@ -4,6 +4,7 @@
 
 import asyncio
 import base64
+import json
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
@@ -13,7 +14,7 @@ from electrum_grs import version
 from electrum_grs import constants
 from electrum_grs.bitcoin import verify_usermessage_with_address
 from electrum_grs.i18n import _
-from electrum_grs.util import make_aiohttp_session
+from electrum_grs.util import make_aiohttp_session, read_http_body
 from electrum_grs.logging import Logger
 from electrum_grs.network import Network
 from electrum_grs._vendor.distutils.version import StrictVersion
@@ -110,7 +111,7 @@ class UpdateCheckThread(QThread, Logger):
         #       and it's bad not to get an update notification just because we did not wait enough.
         async with make_aiohttp_session(proxy=self.network.proxy, timeout=120) as session:
             async with session.get(UpdateCheck.url) as result:
-                signed_version_dict = await result.json(content_type=None)
+                signed_version_dict = json.loads(await read_http_body(result))
                 # example signed_version_dict:
                 # {
                 #     "version": "3.9.9",
