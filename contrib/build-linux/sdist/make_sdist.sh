@@ -64,7 +64,11 @@ info "preparing electrum-locale."
     # so we untar, fix timestamps, and then re-tar
     mkdir -p "$BUILDDIR/dist2"
     cd "$BUILDDIR/dist2"
-    tar -xzf "$BUILDDIR/dist1/$FINAL_DISTNAME"
+    if ([ "$OMIT_UNCLEAN_FILES" = 1 ]); then
+        tar -xzf "$BUILDDIR/dist1/$FINAL_DISTNAME"
+    else
+        tar -xzf "$BUILDDIR/dist1/electrum_grs-$VERSION.tar.gz"
+    fi
     find -exec touch -h -d '2000-11-11T11:11:11+00:00' {} +
     GZIP=-n tar --sort=name -czf "$FINAL_DISTNAME" "electrum_grs-$VERSION/"
     mv "$FINAL_DISTNAME" "$DISTDIR/$FINAL_DISTNAME"
